@@ -1,0 +1,168 @@
+name: Test and deploy to VPS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false # never kill a deploy halfway
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      # Unit + integration tests. Integration tests start SQL Server via Testcontainers (Docker on the runner).
+      - name: .NET tests
+        run: dotnet test SiteDocs.slnx -c Release
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Angular tests + production build
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx ng test --watch=false
+          npx ng build --configuration production
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build and run on the VPS
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          REPO: ${{ github.repository }}
+          # Optional demo password gate. GitHub secrets win; else /data/env/demo4.env; else public.
+          GH_BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
+          GH_BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
+        with:
+          host: ${{ secrets.VPS_IP }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: REPO,GH_BASIC_AUTH_USER,GH_BASIC_AUTH_PASSWORD
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+
+            SITE=demo4.starandstream.com
+            CODE=/data/code/$SITE
+            UPLOADS=/data/demo4/uploads          # uploaded files live on the VPS disk, outside the container
+            NET=demo4-net
+            SQL=demo4-mssql
+            APP=demo4-sitedocs
+            PORT=3015                            # 3010-3014 are taken by other sites
+            SQL_IMAGE=mcr.microsoft.com/mssql/server:2025-latest
+
+            mkdir -p "$CODE" && cd "$CODE"
+            if [ ! -d .git ]; then git clone "git@github.com:$REPO.git" .; fi
+            git merge --abort 2>/dev/null || true
+            git fetch --prune origin main
+            git reset --hard origin/main
+            git clean -fd
+            SHA=$(git rev-parse --short HEAD)
+
+            # ---- secrets: rendered from the encrypted store; GitHub never sees them ----
+            export PATH="$HOME/.local/bin:$PATH"
+            git -C /data/secrets fetch --prune origin
+            git -C /data/secrets reset --hard origin/main
+            /data/secrets/render.sh /data/env
+            ENV_FILE=/data/env/demo4.env
+            # Read values; never `source` the file (that would execute it as shell).
+            env_get() { grep -m1 "^$1=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true; }
+            MSSQL_SA_PASSWORD=$(env_get MSSQL_SA_PASSWORD)
+            BASIC_AUTH_USER=${GH_BASIC_AUTH_USER:-$(env_get BASIC_AUTH_USER)}
+            BASIC_AUTH_PASSWORD=${GH_BASIC_AUTH_PASSWORD:-$(env_get BASIC_AUTH_PASSWORD)}
+            if [ -z "$MSSQL_SA_PASSWORD" ]; then
+                echo "MSSQL_SA_PASSWORD missing from $ENV_FILE; add it to the secrets store" >&2
+                exit 1
+            fi
+            case "$MSSQL_SA_PASSWORD" in *\;*|*\'*|*\"*)
+                echo "MSSQL_SA_PASSWORD must not contain ; ' or \" (it goes into a connection string)" >&2
+                exit 1;;
+            esac
+
+            # Each container gets only the secrets it needs, in 0600 files.
+            umask 077
+            SQL_ENV=/data/env/demo4-mssql.env
+            APP_ENV=/data/env/demo4-app.env
+            printf 'MSSQL_SA_PASSWORD=%s\n' "$MSSQL_SA_PASSWORD" > "$SQL_ENV"
+            printf 'ConnectionStrings__Default=Server=%s,1433;Database=SiteDocs;User Id=sa;Password=%s;TrustServerCertificate=True;Encrypt=True\n' \
+                "$SQL" "$MSSQL_SA_PASSWORD" > "$APP_ENV"
+            umask 022
+
+            # ---- network + SQL Server Express (data in a named volume) ----
+            podman network exists "$NET" || podman network create "$NET"
+            if ! podman container exists "$SQL"; then
+                podman run -d --name "$SQL" --network "$NET" --restart always \
+                    -e ACCEPT_EULA=Y -e MSSQL_PID=Express \
+                    -e MSSQL_MEMORY_LIMIT_MB=1536 \
+                    --env-file "$SQL_ENV" \
+                    -v demo4-mssql:/var/opt/mssql \
+                    "$SQL_IMAGE"
+            fi
+
+            # ---- app image: built here from the checkout, tagged by commit for rollback ----
+            podman build -t "localhost/$APP:$SHA" -t "localhost/$APP:latest" -f Containerfile .
+
+            mkdir -p "$UPLOADS"
+            podman rm -f "$APP" 2>/dev/null || true
+            # keep-id maps the deploy user to the container's app user (uid 1654), so it can write $UPLOADS.
+            podman run -d --name "$APP" --network "$NET" --restart always \
+                --userns keep-id:uid=1654,gid=1654 \
+                -p 127.0.0.1:$PORT:8080 \
+                -e ASPNETCORE_ENVIRONMENT=Production \
+                --env-file "$APP_ENV" \
+                -v "$UPLOADS:/app/data/uploads" \
+                "localhost/$APP:$SHA"
+
+            # Wait for migrations + DB health. Bounded: fail the deploy rather than hang.
+            for i in $(seq 1 30); do
+                if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null; then echo "app healthy ($SHA)"; break; fi
+                if [ "$i" = 30 ]; then podman logs --tail 50 "$APP"; echo "health check failed" >&2; exit 1; fi
+                sleep 3
+            done
+
+            # ---- nginx: optional basic auth, first-deploy cert, reload ----
+            CONF=nginx/conf.d/$SITE.conf
+            LIVE_CONF=/data/nginx/conf.d/$SITE.conf
+            RENDERED=$(mktemp)
+            if [ -n "$BASIC_AUTH_USER" ] && [ -n "$BASIC_AUTH_PASSWORD" ]; then
+                mkdir -p /data/nginx/htpasswd
+                printf '%s:%s\n' "$BASIC_AUTH_USER" "$(printf '%s' "$BASIC_AUTH_PASSWORD" | openssl passwd -apr1 -stdin)" \
+                    > /data/nginx/htpasswd/$SITE
+                chmod 644 /data/nginx/htpasswd/$SITE
+                cp "$CONF" "$RENDERED"
+            else
+                grep -v '# AUTH$' "$CONF" > "$RENDERED"   # public demo: no password gate
+            fi
+
+            # First deploy only: install just the HTTP block, get the cert, then the full config.
+            if [ ! -d "/data/certbot/conf/live/$SITE" ]; then
+                awk '1; /^}/ {exit}' "$RENDERED" > "$LIVE_CONF"
+                sudo -n nginx -t
+                sudo -n nginx -s reload
+                podman exec certbot certbot certonly --webroot -w /var/www/certbot \
+                    -d "$SITE" --non-interactive --agree-tos -m contact@starandstream.com
+            fi
+
+            cp "$RENDERED" "$LIVE_CONF" && rm -f "$RENDERED"
+            sudo -n nginx -t
+            sudo -n nginx -s reload
+            echo "nginx reloaded"
+
+            # Keep the 3 newest app images for rollback; drop the rest.
+            podman images --format '{{.Tag}}' "localhost/$APP" | grep -v latest | tail -n +4 \
+                | xargs -r -I{} podman rmi "localhost/$APP:{}" || true

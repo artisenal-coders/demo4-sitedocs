@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SiteDocs.Domain/SiteDocs.Domain.csproj" />
+    <Project Path="src/SiteDocs.Application/SiteDocs.Application.csproj" />
+    <Project Path="src/SiteDocs.Infrastructure/SiteDocs.Infrastructure.csproj" />
+    <Project Path="src/SiteDocs.Api/SiteDocs.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SiteDocs.UnitTests/SiteDocs.UnitTests.csproj" />
+    <Project Path="tests/SiteDocs.IntegrationTests/SiteDocs.IntegrationTests.csproj" />
+  </Folder>
+</Solution>
