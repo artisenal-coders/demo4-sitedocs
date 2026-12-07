@@ -17,3 +17,9 @@ public sealed class UploadDocumentForm
 
 // Attribute on the constructor parameter, not [property:]: MVC validates record parameters.
 public sealed record ChangeStatusRequest([EnumDataType(typeof(DocumentStatus))] DocumentStatus Status);
+
+public sealed record LoginRequest(
+    [Required, StringLength(100)] string Username,
+    [Required, StringLength(200)] string Password);
+
+public sealed record SessionDto(string Username);

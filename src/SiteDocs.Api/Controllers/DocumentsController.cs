@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SiteDocs.Application.Abstractions;
 using SiteDocs.Application.Documents;
@@ -10,6 +11,7 @@ namespace SiteDocs.Api.Controllers;
 /// No business rules, no EF, no file I/O here.
 /// </summary>
 [ApiController]
+[Authorize]
 [Route("api/documents")]
 public sealed class DocumentsController(IDocumentService documents, IUploadPolicy uploadPolicy) : ControllerBase
 {

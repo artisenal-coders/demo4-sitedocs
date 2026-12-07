@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
@@ -20,6 +21,9 @@ public sealed class SiteDocsApiFactory : WebApplicationFactory<Program>, IAsyncL
     private const string Image = "mcr.microsoft.com/mssql/server:2025-latest";
     private MsSqlContainer? _container;
     private string _connectionString = "";
+
+    public const string Username = "test-user";
+    public const string Password = "test-password";
 
     public string StorageRoot { get; } = Path.Combine(Path.GetTempPath(), "sitedocs-it", Guid.NewGuid().ToString("N"));
 
@@ -45,7 +49,18 @@ public sealed class SiteDocsApiFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseEnvironment("Testing");
         builder.UseSetting("ConnectionStrings:Default", _connectionString);
         builder.UseSetting("Storage:RootPath", StorageRoot);
+        builder.UseSetting("Auth:Username", Username);
+        builder.UseSetting("Auth:Password", Password);
         builder.UseSetting("Uploads:MaxBytes", (1024 * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>A client that has signed in; its cookie container keeps the auth cookie.</summary>
+    public async Task<HttpClient> CreateSignedInClientAsync()
+    {
+        var client = CreateClient();
+        var response = await client.PostAsJsonAsync("/api/auth/login", new { username = Username, password = Password });
+        response.EnsureSuccessStatusCode();
+        return client;
     }
 
     public async Task<T> WithDbAsync<T>(Func<AppDbContext, Task<T>> query)

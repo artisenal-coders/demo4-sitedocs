@@ -42,6 +42,19 @@ Dependencies point inward: `Api → Infrastructure → Application → Domain`.
 - Relative paths mean the root can move (new disk, blob storage) with no data migration.
 - Paths are server-generated. The client's file name is never used on disk, and resolve rejects path traversal.
 
+### Sign-in
+
+Two layers on the live site:
+
+1. **nginx basic auth** (`BASIC_AUTH_USER` = `demo4-admin`): keeps bots and crawlers off the demo.
+2. **App sign-in** (`DEMO_USERNAME` / `DEMO_PASSWORD` → `Auth__Username` / `Auth__Password`): ASP.NET Core cookie auth.
+
+- `CredentialValidator` (Application) hashes both sides with SHA-256, then `FixedTimeEquals`: no timing leak.
+- Cookie `sitedocs.auth`: HttpOnly, SameSite=Strict, Secure over https, 8 h sliding.
+- `[Authorize]` on `DocumentsController`. API returns 401, never a redirect. The SPA shows the form on any 401.
+- Login is rate-limited: 10 tries per IP per minute → 429.
+- No login configured = the app does not start (`ValidateOnStart`).
+
 ### Upload safety
 
 Extension allowlist + magic-byte check · size bound in app, Kestrel and nginx · streamed to disk in 80 KB chunks · atomic rename · file deleted if the DB write fails · `nosniff` + `Content-Disposition` on download.
@@ -56,6 +69,9 @@ With the SDKs installed (`sudo pacman -S dotnet-sdk aspnet-runtime nodejs npm`):
 
 ```bash
 ./scripts/dev-sql.sh                                        # SQL Server Express on localhost:1433
+# the app refuses to start without a login; take it from .env (git-ignored)
+Auth__Username=$(grep -m1 '^DEMO_USERNAME=' .env | cut -d= -f2-) \
+Auth__Password=$(grep -m1 '^DEMO_PASSWORD=' .env | cut -d= -f2-) \
 dotnet watch --project src/SiteDocs.Api run --urls http://localhost:5000
 cd web && npm ci && npx ng serve                            # http://localhost:4200
 ```
@@ -66,8 +82,13 @@ New migration: `dotnet ef migrations add <Name> -p src/SiteDocs.Infrastructure -
 
 ## API
 
+All `/api/documents` routes need the sign-in cookie (401 without it).
+
 | Method | Path | Notes |
 | --- | --- | --- |
+| POST | `/api/auth/login` | `{ "username", "password" }` → 200 + cookie, 401, or 429 |
+| POST | `/api/auth/logout` | 204, clears the cookie |
+| GET | `/api/auth/session` | 200 `{ "username" }` or 401 |
 | GET | `/api/documents?category=&status=&search=&page=&pageSize=` | paged, pageSize ≤ 100 |
 | GET | `/api/documents/summary` | counts per status and folder, total bytes |
 | GET | `/api/documents/upload-rules` | max size + allowed extensions |
@@ -83,7 +104,8 @@ Push to `main` → GitHub Actions runs all tests → SSH to the VPS → build th
 
 ## Known gaps (say these before they ask)
 
-- No user accounts. nginx basic auth gates the demo. Real: OIDC + JWT + per-project authorization.
+- One shared demo login from config, no user table. Real: OIDC (Entra ID / Auth0) + per-project authorization.
+- Data protection keys live in the container, so a redeploy signs everyone out. Real: persist keys (volume, Redis, or Key Vault).
 - App connects as `sa`. Real: a least-privilege login per app.
 - No malware scan, no thumbnails, no revisions/versioning, no audit trail.
 - Single node. Local disk ties files to one VPS; blob storage behind `IFileStore` fixes that.

@@ -11,11 +11,19 @@ using SiteDocs.Domain;
 namespace SiteDocs.IntegrationTests;
 
 /// <summary>End to end: HTTP → controller → service → EF Core → SQL Server, and the real disk.</summary>
-public sealed class DocumentsApiTests(SiteDocsApiFactory factory) : IClassFixture<SiteDocsApiFactory>
+public sealed class DocumentsApiTests(SiteDocsApiFactory factory) : IClassFixture<SiteDocsApiFactory>, IAsyncLifetime
 {
     private static readonly byte[] Pdf = "%PDF-1.7\n% integration test\n"u8.ToArray();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
-    private readonly HttpClient _client = factory.CreateClient();
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync() => _client = await factory.CreateSignedInClientAsync();
+
+    public Task DisposeAsync()
+    {
+        _client.Dispose();
+        return Task.CompletedTask;
+    }
 
     private async Task<HttpResponseMessage> UploadAsync(byte[] bytes, string fileName, DocumentCategory category = DocumentCategory.Structural)
     {

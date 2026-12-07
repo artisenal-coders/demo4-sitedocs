@@ -1,6 +1,9 @@
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
+using SiteDocs.Api.Controllers;
 using SiteDocs.Application;
 using SiteDocs.Application.Uploads;
 using SiteDocs.Infrastructure;
@@ -21,6 +24,30 @@ var maxUpload = builder.Configuration.GetSection(UploadOptions.Section).Get<Uplo
     ?? new UploadOptions().MaxBytes;
 builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = maxUpload);
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = maxUpload + 64 * 1024);
+
+// Login: one HttpOnly cookie. API calls get 401/403, never a redirect to a login page.
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(o =>
+    {
+        o.Cookie.Name = "sitedocs.auth";
+        o.Cookie.HttpOnly = true;
+        o.Cookie.SameSite = SameSiteMode.Strict;              // with JSON-only APIs this blocks CSRF
+        o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest; // https behind nginx (X-Forwarded-Proto)
+        o.ExpireTimeSpan = TimeSpan.FromHours(8);
+        o.SlidingExpiration = true;
+        o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
+        o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
+    });
+builder.Services.AddAuthorization();
+
+// Bound password guessing: 10 login attempts per client IP per minute, no queue.
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddPolicy(AuthController.LoginRateLimit, ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
 
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
 {
@@ -43,7 +70,11 @@ app.Use(async (ctx, next) =>
 if (app.Environment.IsDevelopment()) app.MapOpenApi(); // GET /openapi/v1.json
 
 app.UseDefaultFiles();
-app.UseStaticFiles();                 // Angular build is copied into wwwroot
+app.UseStaticFiles();                 // Angular build is copied into wwwroot (public: it holds no data)
+app.UseRouting();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 app.MapHealthChecks("/healthz");
 app.MapFallbackToFile("index.html");

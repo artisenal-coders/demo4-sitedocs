@@ -236,6 +236,18 @@ builder.Services.AddAuthorization(o => o.AddPolicy("CanApprove", p => p.RequireC
 ```
 Resource-based (user belongs to this project?): `IAuthorizationService.AuthorizeAsync(User, doc, "Edit")`.
 
+**This demo uses cookie auth** (same-origin SPA, so no token in JS):
+```csharp
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o => {
+    o.Cookie.HttpOnly = true; o.Cookie.SameSite = SameSiteMode.Strict;
+    o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return Task.CompletedTask; }; // API: 401, not 302
+});
+await HttpContext.SignInAsync(scheme, new ClaimsPrincipal(identity));   // AuthController.Login
+```
+Cookie vs JWT: cookie = HttpOnly (XSS can't steal it), browser sends it automatically, needs SameSite/CSRF care. JWT = for other origins, mobile, service-to-service; store carefully.
+Password compare: hash both, `CryptographicOperations.FixedTimeEquals` (no timing leak). Login rate limit: `AddRateLimiter` + `[EnableRateLimiting("login")]`.
+Angular side: `HttpInterceptorFn` — on 401 set `user` signal to null → shell shows the login form. Call `inject()` at the top of the interceptor, not inside `catchError`.
+
 ### File upload essentials (this repo does all of these)
 1. Bound size: Kestrel `MaxRequestBodySize`, `FormOptions.MultipartBodyLengthLimit`, reverse proxy limit.
 2. Allowlist extensions. Check magic bytes. Ignore client Content-Type.

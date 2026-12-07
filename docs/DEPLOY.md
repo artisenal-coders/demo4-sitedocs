@@ -1,7 +1,5 @@
 # Deploy to demo4.starandstream.com
 
-Same pattern as `demo3-voice`: GitHub Actions SSHes to the VPS, the VPS pulls the repo, builds with Podman, and host nginx proxies to a loopback port.
-
 | Piece | Value |
 | --- | --- |
 | Checkout | `/data/code/demo4.starandstream.com` |
@@ -9,22 +7,26 @@ Same pattern as `demo3-voice`: GitHub Actions SSHes to the VPS, the VPS pulls th
 | SQL Server | `demo4-mssql`, Express edition, volume `demo4-mssql`, network `demo4-net` |
 | Uploaded files | `/data/demo4/uploads` on the host (bind mount) |
 | nginx config | `/data/nginx/conf.d/demo4.starandstream.com.conf` |
-| Secrets | `/data/env/demo4.env`, rendered from `/data/secrets` |
+| Secrets | GitHub repo secrets, else `/data/env/demo4.env` (rendered from `/data/secrets`) |
 
 ## One-time setup
 
 1. **DNS:** A record `demo4.starandstream.com` → VPS IP.
-2. **RAM:** SQL Server needs about 2 GB. Check with `free -h`. The container is capped at 1.5 GB of buffer memory.
-3. **Secrets store:** add to the `demo4` env (rendered to `/data/env/demo4.env`):
-   ```
-   MSSQL_SA_PASSWORD=<12+ chars, upper, lower, digit, symbol; no ; ' or ">
-   BASIC_AUTH_USER=<optional>
-   BASIC_AUTH_PASSWORD=<optional>
-   ```
-   `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` can instead be **GitHub repo secrets** (they win if both exist).
-   Leave them unset everywhere to make the demo public. The deploy then strips the auth lines from the nginx config.
-4. **GitHub repo secrets:** `VPS_IP`, `VPS_USERNAME`, `VPS_SSH_KEY` (same as your other repos), plus optional `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD`.
-5. **Repo access from the VPS:** the VPS clones over SSH. Make sure its key can read the new repo (account key, or add a deploy key).
+2. **Secrets.** GitHub repo secrets win. Any one not set there is read from the `demo4` env in the VPS secrets store (`/data/env/demo4.env`).
+
+   | Name | Needed | Use |
+   | --- | --- | --- |
+   | `VPS_IP`, `VPS_USERNAME`, `VPS_SSH_KEY` | yes (GitHub only) | SSH to the VPS |
+   | `MSSQL_SA_PASSWORD` | yes | SQL Server. 8+ chars, 3 of upper/lower/digit/symbol. No `;` `'` `"` |
+   | `DEMO_USERNAME`, `DEMO_PASSWORD` | yes | App sign-in → `Auth__Username` / `Auth__Password` |
+   | `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` | optional | nginx gate. User is `demo4-admin`. Unset both = no gate (the deploy strips the `# AUTH` lines) |
+
+   Local copy of the same values: `.env` (git-ignored).
+   Sync them to GitHub: `for k in MSSQL_SA_PASSWORD DEMO_USERNAME DEMO_PASSWORD BASIC_AUTH_USER BASIC_AUTH_PASSWORD; do grep -m1 "^$k=" .env | cut -d= -f2- | tr -d '\n' | gh secret set "$k"; done`
+
+   **Note:** `MSSQL_SA_PASSWORD` is fixed when the `demo4-mssql` volume is first created. Changing the secret later breaks the app's connection. Change it inside SQL Server too, or drop the volume (data loss).
+3. **RAM:** SQL Server needs about 2 GB. Check with `free -h`. The container is capped at 1.5 GB of buffer memory.
+4. **Repo access from the VPS:** the VPS clones over SSH. Make sure its key can read the new repo (account key, or add a deploy key).
 
 ## Ship
 

@@ -45,14 +45,17 @@ jobs:
         uses: appleboy/ssh-action@v1.2.5
         env:
           REPO: ${{ github.repository }}
-          # Optional demo password gate. GitHub secrets win; else /data/env/demo4.env; else public.
-          GH_BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
+          # Secrets: GitHub repo secrets win; else /data/env/demo4.env from the VPS secrets store.
+          GH_BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}         # nginx gate (optional)
           GH_BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
+          GH_DEMO_USERNAME: ${{ secrets.DEMO_USERNAME }}             # app sign-in (required)
+          GH_DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
+          GH_MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}     # SQL Server (required)
         with:
           host: ${{ secrets.VPS_IP }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: REPO,GH_BASIC_AUTH_USER,GH_BASIC_AUTH_PASSWORD
+          envs: REPO,GH_BASIC_AUTH_USER,GH_BASIC_AUTH_PASSWORD,GH_DEMO_USERNAME,GH_DEMO_PASSWORD,GH_MSSQL_SA_PASSWORD
           command_timeout: 30m
           script: |
             set -euo pipefail
@@ -74,7 +77,7 @@ jobs:
             git clean -fd
             SHA=$(git rev-parse --short HEAD)
 
-            # ---- secrets: rendered from the encrypted store; GitHub never sees them ----
+            # ---- secrets: GitHub secrets first, else the encrypted store on the VPS ----
             export PATH="$HOME/.local/bin:$PATH"
             git -C /data/secrets fetch --prune origin
             git -C /data/secrets reset --hard origin/main
@@ -82,17 +85,28 @@ jobs:
             ENV_FILE=/data/env/demo4.env
             # Read values; never `source` the file (that would execute it as shell).
             env_get() { grep -m1 "^$1=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true; }
-            MSSQL_SA_PASSWORD=$(env_get MSSQL_SA_PASSWORD)
+            MSSQL_SA_PASSWORD=${GH_MSSQL_SA_PASSWORD:-$(env_get MSSQL_SA_PASSWORD)}
+            DEMO_USERNAME=${GH_DEMO_USERNAME:-$(env_get DEMO_USERNAME)}
+            DEMO_PASSWORD=${GH_DEMO_PASSWORD:-$(env_get DEMO_PASSWORD)}
             BASIC_AUTH_USER=${GH_BASIC_AUTH_USER:-$(env_get BASIC_AUTH_USER)}
             BASIC_AUTH_PASSWORD=${GH_BASIC_AUTH_PASSWORD:-$(env_get BASIC_AUTH_PASSWORD)}
-            if [ -z "$MSSQL_SA_PASSWORD" ]; then
-                echo "MSSQL_SA_PASSWORD missing from $ENV_FILE; add it to the secrets store" >&2
-                exit 1
-            fi
+            # Values go into one-line env files and a connection string: refuse what would break them.
+            NL=$(printf '\n_'); NL=${NL%_}   # a newline that survives $( )
+            CR=$(printf '\r')
+            check() { # name value required(1|0)
+                if [ "$3" = 1 ] && [ -z "$2" ]; then echo "$1 missing: add it as a GitHub secret or to $ENV_FILE" >&2; exit 1; fi
+                case "$2" in *"$NL"*|*"$CR"*) echo "$1 must be one line" >&2; exit 1;; esac
+            }
+            check MSSQL_SA_PASSWORD "$MSSQL_SA_PASSWORD" 1
+            check DEMO_USERNAME "$DEMO_USERNAME" 1
+            check DEMO_PASSWORD "$DEMO_PASSWORD" 1
+            check BASIC_AUTH_USER "$BASIC_AUTH_USER" 0
+            check BASIC_AUTH_PASSWORD "$BASIC_AUTH_PASSWORD" 0
             case "$MSSQL_SA_PASSWORD" in *\;*|*\'*|*\"*)
                 echo "MSSQL_SA_PASSWORD must not contain ; ' or \" (it goes into a connection string)" >&2
                 exit 1;;
             esac
+            case "$BASIC_AUTH_USER" in *:*) echo "BASIC_AUTH_USER must not contain :" >&2; exit 1;; esac
 
             # Each container gets only the secrets it needs, in 0600 files.
             umask 077
@@ -101,6 +115,7 @@ jobs:
             printf 'MSSQL_SA_PASSWORD=%s\n' "$MSSQL_SA_PASSWORD" > "$SQL_ENV"
             printf 'ConnectionStrings__Default=Server=%s,1433;Database=SiteDocs;User Id=sa;Password=%s;TrustServerCertificate=True;Encrypt=True\n' \
                 "$SQL" "$MSSQL_SA_PASSWORD" > "$APP_ENV"
+            printf 'Auth__Username=%s\nAuth__Password=%s\n' "$DEMO_USERNAME" "$DEMO_PASSWORD" >> "$APP_ENV"
             umask 022
 
             # ---- network + SQL Server Express (data in a named volume) ----

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core'
 
 export type IconName =
   | 'upload' | 'download' | 'trash' | 'search' | 'folder' | 'grid' | 'list' | 'refresh'
-  | 'file' | 'image' | 'sheet' | 'model' | 'x' | 'menu' | 'chevron-down' | 'check' | 'alert'
+  | 'file' | 'image' | 'sheet' | 'model' | 'x' | 'menu' | 'chevron-down' | 'check' | 'alert' | 'log-out'
 
 /** Lucide outline icons (ISC licence), inlined: no icon font, no extra request. Decorative by default. */
 @Component({
@@ -28,6 +28,7 @@ export type IconName =
         @case ('menu') { <path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/> }
         @case ('chevron-down') { <path d="m6 9 6 6 6-6"/> }
         @case ('check') { <path d="M20 6 9 17l-5-5"/> }
+        @case ('log-out') { <path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/> }
         @case ('alert') { <circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/> }
         @default { <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/> }
       }
