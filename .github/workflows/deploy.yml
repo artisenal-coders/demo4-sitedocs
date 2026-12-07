@@ -128,14 +128,47 @@ jobs:
                     -v demo4-mssql:/var/opt/mssql \
                     "$SQL_IMAGE"
             fi
+            # An existing container may be stopped (crash, reboot): "exists" is not "running".
+            podman start "$SQL" >/dev/null
 
             # ---- app image: built here from the checkout, tagged by commit for rollback ----
             podman build -t "localhost/$APP:$SHA" -t "localhost/$APP:latest" -f Containerfile .
 
+            # ---- wait until SQL Server accepts TCP on the podman network (bounded: ~3 min) ----
+            # Probe from a throwaway container of the app image: same network path the app uses.
+            probe() {
+                podman run --rm --network "$NET" --entrypoint bash "localhost/$APP:$SHA" \
+                    -c "exec 3<>/dev/tcp/$1/1433" >/dev/null 2>&1
+            }
+            sql_diag() {
+                echo "---- SQL Server diagnostics ----" >&2
+                podman ps -a --filter "name=$SQL" --format '{{.Names}} {{.Status}}' >&2
+                podman inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' "$SQL" >&2 || true
+                podman logs --tail 40 "$SQL" >&2 || true
+                echo "network backend: $(podman info --format '{{.Host.NetworkBackend}}' 2>/dev/null)" >&2
+                free -h >&2 || true
+            }
+            ADD_HOST=""
+            for i in $(seq 1 60); do
+                if probe "$SQL"; then echo "SQL Server reachable as $SQL"; break; fi
+                SQL_IP=$(podman inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$SQL" 2>/dev/null || true)
+                if [ -n "$SQL_IP" ] && probe "$SQL_IP"; then
+                    # Container DNS is not working on this host (old CNI setup without dnsname).
+                    # Pin the name to the IP for the app. The deploy re-pins it every run.
+                    echo "SQL Server reachable only by IP ($SQL_IP): container DNS is off, pinning with --add-host" >&2
+                    ADD_HOST="--add-host=$SQL:$SQL_IP"
+                    break
+                fi
+                if [ "$i" = 60 ]; then sql_diag; echo "SQL Server never became reachable" >&2; exit 1; fi
+                sleep 3
+            done
+
             mkdir -p "$UPLOADS"
             podman rm -f "$APP" 2>/dev/null || true
             # keep-id maps the deploy user to the container's app user (uid 1654), so it can write $UPLOADS.
-            podman run -d --name "$APP" --network "$NET" --restart always \
+            # $ADD_HOST is empty or one --add-host flag; left unquoted on purpose.
+            # shellcheck disable=SC2086
+            podman run -d --name "$APP" --network "$NET" --restart always $ADD_HOST \
                 --userns keep-id:uid=1654,gid=1654 \
                 -p 127.0.0.1:$PORT:8080 \
                 -e ASPNETCORE_ENVIRONMENT=Production \
@@ -146,7 +179,7 @@ jobs:
             # Wait for migrations + DB health. Bounded: fail the deploy rather than hang.
             for i in $(seq 1 30); do
                 if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null; then echo "app healthy ($SHA)"; break; fi
-                if [ "$i" = 30 ]; then podman logs --tail 50 "$APP"; echo "health check failed" >&2; exit 1; fi
+                if [ "$i" = 30 ]; then podman logs --tail 50 "$APP"; sql_diag; echo "health check failed" >&2; exit 1; fi
                 sleep 3
             done
 
@@ -170,7 +203,7 @@ jobs:
                 sudo -n nginx -t
                 sudo -n nginx -s reload
                 podman exec certbot certbot certonly --webroot -w /var/www/certbot \
-                    -d "$SITE" --non-interactive --agree-tos -m contact@starandstream.com
+                    -d "$SITE" --non-interactive --agree-tos -m alvin@starandstream.com
             fi
 
             cp "$RENDERED" "$LIVE_CONF" && rm -f "$RENDERED"
