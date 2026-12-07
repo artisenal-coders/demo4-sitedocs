@@ -50,12 +50,11 @@ jobs:
           GH_BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
           GH_DEMO_USERNAME: ${{ secrets.DEMO_USERNAME }}             # app sign-in (required)
           GH_DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
-          GH_MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}     # SQL Server (required)
         with:
           host: ${{ secrets.VPS_IP }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: REPO,GH_BASIC_AUTH_USER,GH_BASIC_AUTH_PASSWORD,GH_DEMO_USERNAME,GH_DEMO_PASSWORD,GH_MSSQL_SA_PASSWORD
+          envs: REPO,GH_BASIC_AUTH_USER,GH_BASIC_AUTH_PASSWORD,GH_DEMO_USERNAME,GH_DEMO_PASSWORD
           command_timeout: 30m
           script: |
             set -euo pipefail
@@ -64,10 +63,11 @@ jobs:
             CODE=/data/code/$SITE
             UPLOADS=/data/demo4/uploads          # uploaded files live on the VPS disk, outside the container
             NET=demo4-net
-            SQL=demo4-mssql
+            SQL=demo4-sql                        # SQL Server 2022 (2025 crashed at startup on this VPS)
+            SQL_VOLUME=demo4-sqldata
             APP=demo4-sitedocs
             PORT=3015                            # 3010-3014 are taken by other sites
-            SQL_IMAGE=mcr.microsoft.com/mssql/server:2025-latest
+            SQL_IMAGE=mcr.microsoft.com/mssql/server:2022-latest
 
             mkdir -p "$CODE" && cd "$CODE"
             if [ ! -d .git ]; then git clone "git@github.com:$REPO.git" .; fi
@@ -85,7 +85,6 @@ jobs:
             ENV_FILE=/data/env/demo4.env
             # Read values; never `source` the file (that would execute it as shell).
             env_get() { grep -m1 "^$1=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true; }
-            MSSQL_SA_PASSWORD=${GH_MSSQL_SA_PASSWORD:-$(env_get MSSQL_SA_PASSWORD)}
             DEMO_USERNAME=${GH_DEMO_USERNAME:-$(env_get DEMO_USERNAME)}
             DEMO_PASSWORD=${GH_DEMO_PASSWORD:-$(env_get DEMO_PASSWORD)}
             BASIC_AUTH_USER=${GH_BASIC_AUTH_USER:-$(env_get BASIC_AUTH_USER)}
@@ -97,22 +96,23 @@ jobs:
                 if [ "$3" = 1 ] && [ -z "$2" ]; then echo "$1 missing: add it as a GitHub secret or to $ENV_FILE" >&2; exit 1; fi
                 case "$2" in *"$NL"*|*"$CR"*) echo "$1 must be one line" >&2; exit 1;; esac
             }
-            check MSSQL_SA_PASSWORD "$MSSQL_SA_PASSWORD" 1
             check DEMO_USERNAME "$DEMO_USERNAME" 1
             check DEMO_PASSWORD "$DEMO_PASSWORD" 1
             check BASIC_AUTH_USER "$BASIC_AUTH_USER" 0
             check BASIC_AUTH_PASSWORD "$BASIC_AUTH_PASSWORD" 0
-            case "$MSSQL_SA_PASSWORD" in *\;*|*\'*|*\"*)
-                echo "MSSQL_SA_PASSWORD must not contain ; ' or \" (it goes into a connection string)" >&2
-                exit 1;;
-            esac
             case "$BASIC_AUTH_USER" in *:*) echo "BASIC_AUTH_USER must not contain :" >&2; exit 1;; esac
 
             # Each container gets only the secrets it needs, in 0600 files.
             umask 077
-            SQL_ENV=/data/env/demo4-mssql.env
+            mkdir -p "$HOME/.config/demo4"
+            SQL_ENV=$HOME/.config/demo4/sql.env   # outside /data/env so the secrets render never touches it
             APP_ENV=/data/env/demo4-app.env
-            printf 'MSSQL_SA_PASSWORD=%s\n' "$MSSQL_SA_PASSWORD" > "$SQL_ENV"
+            # SQL Server password: generated once on the VPS, never typed by a person, kept for the volume's life.
+            # Prefix guarantees SQL Server's complexity rule (upper, lower, digit, symbol); hex adds 128 bits.
+            if ! grep -q '^MSSQL_SA_PASSWORD=.' "$SQL_ENV" 2>/dev/null; then
+                printf 'MSSQL_SA_PASSWORD=Sd4-%s\n' "$(openssl rand -hex 16)" > "$SQL_ENV"
+            fi
+            MSSQL_SA_PASSWORD=$(grep -m1 '^MSSQL_SA_PASSWORD=' "$SQL_ENV" | cut -d= -f2-)
             printf 'ConnectionStrings__Default=Server=%s,1433;Database=SiteDocs;User Id=sa;Password=%s;TrustServerCertificate=True;Encrypt=True\n' \
                 "$SQL" "$MSSQL_SA_PASSWORD" > "$APP_ENV"
             printf 'Auth__Username=%s\nAuth__Password=%s\n' "$DEMO_USERNAME" "$DEMO_PASSWORD" >> "$APP_ENV"
@@ -120,12 +120,14 @@ jobs:
 
             # ---- network + SQL Server Express (data in a named volume) ----
             podman network exists "$NET" || podman network create "$NET"
+            # Old 2025 container crash-looped and never held data. Stop it; its volume demo4-mssql is left for manual removal.
+            podman rm -f demo4-mssql >/dev/null 2>&1 || true
             if ! podman container exists "$SQL"; then
                 podman run -d --name "$SQL" --network "$NET" --restart always \
                     -e ACCEPT_EULA=Y -e MSSQL_PID=Express \
                     -e MSSQL_MEMORY_LIMIT_MB=1536 \
                     --env-file "$SQL_ENV" \
-                    -v demo4-mssql:/var/opt/mssql \
+                    -v "$SQL_VOLUME:/var/opt/mssql" \
                     "$SQL_IMAGE"
             fi
             # An existing container may be stopped (crash, reboot): "exists" is not "running".

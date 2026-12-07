@@ -7,7 +7,7 @@ NET=sitedocs-test SQL=sitedocs-test-sql PW='Test_Passw0rd!'
 podman network exists $NET || podman network create $NET >/dev/null
 if ! podman container exists $SQL; then
   podman run -d --name $SQL --network $NET -e ACCEPT_EULA=Y -e MSSQL_PID=Express -e "MSSQL_SA_PASSWORD=$PW" \
-    mcr.microsoft.com/mssql/server:2025-latest >/dev/null
+    mcr.microsoft.com/mssql/server:2022-latest >/dev/null
 fi
 podman start $SQL >/dev/null
 for _ in $(seq 1 30); do podman logs $SQL 2>&1 | grep -q 'Recovery is complete' && break; sleep 2; done

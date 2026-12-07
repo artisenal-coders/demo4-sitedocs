@@ -18,7 +18,7 @@ namespace SiteDocs.IntegrationTests;
 /// </summary>
 public sealed class SiteDocsApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
-    private const string Image = "mcr.microsoft.com/mssql/server:2025-latest";
+    private const string Image = "mcr.microsoft.com/mssql/server:2022-latest";
     private MsSqlContainer? _container;
     private string _connectionString = "";
 
