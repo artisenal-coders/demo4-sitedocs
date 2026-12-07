@@ -44,10 +44,7 @@ Dependencies point inward: `Api → Infrastructure → Application → Domain`.
 
 ### Sign-in
 
-Two layers on the live site:
-
-1. **nginx basic auth** (`BASIC_AUTH_USER` = `demo4-admin`): keeps bots and crawlers off the demo.
-2. **App sign-in** (`DEMO_USERNAME` / `DEMO_PASSWORD` → `Auth__Username` / `Auth__Password`): ASP.NET Core cookie auth.
+The site is public. The app's sign-in page protects the data: one demo user from `DEMO_USERNAME` / `DEMO_PASSWORD` (→ `Auth__Username` / `Auth__Password`), ASP.NET Core cookie auth.
 
 - `CredentialValidator` (Application) hashes both sides with SHA-256, then `FixedTimeEquals`: no timing leak.
 - Cookie `sitedocs.auth`: HttpOnly, SameSite=Strict, Secure over https, 8 h sliding.

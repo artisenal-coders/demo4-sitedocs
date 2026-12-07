@@ -46,15 +46,13 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           # Secrets: GitHub repo secrets win; else /data/env/demo4.env from the VPS secrets store.
-          GH_BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}         # nginx gate (optional)
-          GH_BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
           GH_DEMO_USERNAME: ${{ secrets.DEMO_USERNAME }}             # app sign-in (required)
           GH_DEMO_PASSWORD: ${{ secrets.DEMO_PASSWORD }}
         with:
           host: ${{ secrets.VPS_IP }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: REPO,GH_BASIC_AUTH_USER,GH_BASIC_AUTH_PASSWORD,GH_DEMO_USERNAME,GH_DEMO_PASSWORD
+          envs: REPO,GH_DEMO_USERNAME,GH_DEMO_PASSWORD
           command_timeout: 30m
           script: |
             set -euo pipefail
@@ -87,8 +85,6 @@ jobs:
             env_get() { grep -m1 "^$1=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true; }
             DEMO_USERNAME=${GH_DEMO_USERNAME:-$(env_get DEMO_USERNAME)}
             DEMO_PASSWORD=${GH_DEMO_PASSWORD:-$(env_get DEMO_PASSWORD)}
-            BASIC_AUTH_USER=${GH_BASIC_AUTH_USER:-$(env_get BASIC_AUTH_USER)}
-            BASIC_AUTH_PASSWORD=${GH_BASIC_AUTH_PASSWORD:-$(env_get BASIC_AUTH_PASSWORD)}
             # Values go into one-line env files and a connection string: refuse what would break them.
             NL=$(printf '\n_'); NL=${NL%_}   # a newline that survives $( )
             CR=$(printf '\r')
@@ -98,9 +94,6 @@ jobs:
             }
             check DEMO_USERNAME "$DEMO_USERNAME" 1
             check DEMO_PASSWORD "$DEMO_PASSWORD" 1
-            check BASIC_AUTH_USER "$BASIC_AUTH_USER" 0
-            check BASIC_AUTH_PASSWORD "$BASIC_AUTH_PASSWORD" 0
-            case "$BASIC_AUTH_USER" in *:*) echo "BASIC_AUTH_USER must not contain :" >&2; exit 1;; esac
 
             # Each container gets only the secrets it needs, in 0600 files.
             umask 077
@@ -185,19 +178,12 @@ jobs:
                 sleep 3
             done
 
-            # ---- nginx: optional basic auth, first-deploy cert, reload ----
+            # ---- nginx: first-deploy cert, reload. The site is public; the app's own sign-in page protects the data. ----
             CONF=nginx/conf.d/$SITE.conf
             LIVE_CONF=/data/nginx/conf.d/$SITE.conf
             RENDERED=$(mktemp)
-            if [ -n "$BASIC_AUTH_USER" ] && [ -n "$BASIC_AUTH_PASSWORD" ]; then
-                mkdir -p /data/nginx/htpasswd
-                printf '%s:%s\n' "$BASIC_AUTH_USER" "$(printf '%s' "$BASIC_AUTH_PASSWORD" | openssl passwd -apr1 -stdin)" \
-                    > /data/nginx/htpasswd/$SITE
-                chmod 644 /data/nginx/htpasswd/$SITE
-                cp "$CONF" "$RENDERED"
-            else
-                grep -v '# AUTH$' "$CONF" > "$RENDERED"   # public demo: no password gate
-            fi
+            cp "$CONF" "$RENDERED"
+            rm -f "/data/nginx/htpasswd/$SITE"   # left over from the old basic-auth gate
 
             # First deploy only: install just the HTTP block, get the cert, then the full config.
             if [ ! -d "/data/certbot/conf/live/$SITE" ]; then

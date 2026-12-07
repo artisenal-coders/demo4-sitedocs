@@ -18,10 +18,9 @@
    | --- | --- | --- |
    | `VPS_IP`, `VPS_USERNAME`, `VPS_SSH_KEY` | yes (GitHub only) | SSH to the VPS |
    | `DEMO_USERNAME`, `DEMO_PASSWORD` | yes | App sign-in → `Auth__Username` / `Auth__Password` |
-   | `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` | optional | nginx gate. User is `demo4-admin`. Unset both = no gate (the deploy strips the `# AUTH` lines) |
 
    Local copy of the same values: `.env` (git-ignored).
-   Sync them to GitHub: `for k in DEMO_USERNAME DEMO_PASSWORD BASIC_AUTH_USER BASIC_AUTH_PASSWORD; do grep -m1 "^$k=" .env | cut -d= -f2- | tr -d '\n' | gh secret set "$k"; done`
+   Sync them to GitHub: `for k in DEMO_USERNAME DEMO_PASSWORD; do grep -m1 "^$k=" .env | cut -d= -f2- | tr -d '\n' | gh secret set "$k"; done`
 
    SQL Server's password is not a secret you set. The first deploy generates it and keeps it in `~/.config/demo4/sql.env` on the VPS. Do not delete that file while the `demo4-sqldata` volume exists.
 
